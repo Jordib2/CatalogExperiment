@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/Docker/">
     <File Path=".dockerignore" />
+    <File Path="docker-compose.override.yml" />
     <File Path="docker-compose.yml" />
     <File Path="Dockerfile" />
   </Folder>
