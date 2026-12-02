@@ -51,13 +51,13 @@ public sealed class WebAppFixture : IAsyncLifetime
 public sealed class CatalogEndToEndTests(WebAppFixture app) : IClassFixture<WebAppFixture>
 {
     [Fact]
-    public async Task HomePage_ShowsFirstPageOfTheCatalogue()
+    public async Task HomePage_ShowsHeroAndShelves()
     {
         var html = await app.Client.GetStringAsync("/");
 
-        Assert.Contains("Film 00001", html);
-        Assert.Contains("Film 00020", html);
-        Assert.DoesNotContain("Film 00021", html);
+        Assert.Contains("Film 00001", html);                 // de hero is de eerste film
+        Assert.Contains("class=\"shelf-title\"", html);       // er zijn rijen
+        Assert.Contains("catalogus geladen in", html);
     }
 
     [Fact]

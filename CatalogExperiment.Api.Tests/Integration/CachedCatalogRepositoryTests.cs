@@ -35,6 +35,22 @@ public sealed class CachedCatalogRepositoryTests(RedisFixture redis) : IClassFix
     }
 
     [Fact]
+    public async Task RedisUnavailable_FallsBackToInner()
+    {
+        var inner = new CountingRepository();
+        var brokenCache = new RedisCache(Options.Create(new RedisCacheOptions
+        {
+            Configuration = "localhost:1,abortConnect=false,connectTimeout=200,syncTimeout=200,asyncTimeout=200"
+        }));
+        var repository = new CachedCatalogRepository(inner, brokenCache, TimeSpan.FromSeconds(30));
+
+        var result = await repository.GetPageAsync(UniqueQuery());
+
+        Assert.Equal(1, inner.Calls);
+        Assert.Single(result.Items);
+    }
+
+    [Fact]
     public async Task DifferentQueries_UseDifferentCacheKeys()
     {
         var inner = new CountingRepository();
