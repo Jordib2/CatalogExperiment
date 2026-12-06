@@ -137,6 +137,10 @@ app.MapStaticAssets();
 app.MapRazorPages().WithStaticAssets();
 app.MapControllers();
 app.MapHealthChecks("/health");
+app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    Predicate = _ => false   // no dependency checks: only "the process responds"
+});
 
 app.Run();
 
