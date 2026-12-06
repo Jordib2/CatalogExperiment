@@ -3,6 +3,7 @@ kind: Namespace
 metadata:
   name: catalog
 ---
+# ---------------------------------------------------------------- PostgreSQL
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,6 +17,9 @@ spec:
     metadata:
       labels: { app: postgres }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: postgres
           image: postgres:17
@@ -41,6 +45,8 @@ spec:
             - name: data
               mountPath: /var/lib/postgresql/data
       volumes:
+        # Experiment only: data is lost when the pod is rescheduled.
+        # In production use a PersistentVolumeClaim.
         - name: data
           emptyDir: {}
 ---
@@ -54,6 +60,7 @@ spec:
   ports:
     - port: 5432
 ---
+# --------------------------------------------------------------------- Redis
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -67,9 +74,14 @@ spec:
     metadata:
       labels: { app: redis }
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: redis
           image: redis:7
+          # Bound the cache memory and evict the least recently used keys.
+          command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
           ports:
             - containerPort: 6379
           readinessProbe:
@@ -89,22 +101,41 @@ spec:
   ports:
     - port: 6379
 ---
+# ----------------------------------------------------------------------- API
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: api
   namespace: catalog
 spec:
-  replicas: 1
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0          # never remove a ready pod before its replacement is ready
   selector:
     matchLabels: { app: api }
   template:
     metadata:
       labels: { app: api }
     spec:
+      automountServiceAccountToken: false     # the API does not talk to the Kubernetes API
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 64198                      # the "app" user of the official .NET images
+        runAsGroup: 64198
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway   # no effect on one node; spreads replicas on several
+          labelSelector:
+            matchLabels: { app: api }
       containers:
         - name: api
-          image: catalogexperiment-api:latest
+          image: catalogexperiment-api:latest   # local image; use a version tag in a real cluster
           imagePullPolicy: Never
           ports:
             - containerPort: 8080
@@ -122,21 +153,39 @@ spec:
               value: "redis:6379,abortConnect=false,connectTimeout=500,syncTimeout=500,asyncTimeout=500"
             - name: Caching__TtlSeconds
               value: "60"
+          # Gives a slow start up to 3 minutes before liveness takes over.
+          startupProbe:
+            httpGet: { path: /health/live, port: 8080 }
+            periodSeconds: 5
+            failureThreshold: 36
+          # Ready = can serve traffic (also checks the dependencies in /health).
           readinessProbe:
             httpGet: { path: /health, port: 8080 }
-            initialDelaySeconds: 10
             periodSeconds: 5
+            failureThreshold: 3
+          # Alive = the process responds; no dependencies, so a database
+          # outage does not restart every pod.
           livenessProbe:
-            httpGet: { path: /health, port: 8080 }
-            initialDelaySeconds: 30
+            httpGet: { path: /health/live, port: 8080 }
             periodSeconds: 10
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }           # lets the Service stop sending traffic before shutdown
           resources:
             requests: { cpu: 500m, memory: 256Mi }
             limits: { cpu: "2", memory: 512Mi }
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
@@ -149,3 +198,47 @@ spec:
   ports:
     - port: 8081
       targetPort: 8080
+---
+# Voluntary disruptions (node drain) may never take more than one API pod at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+  namespace: catalog
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: { app: api }
+---
+# Only the API pods may reach PostgreSQL and Redis.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-from-api-only
+  namespace: catalog
+spec:
+  podSelector:
+    matchLabels: { app: postgres }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: api }
+      ports:
+        - port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-from-api-only
+  namespace: catalog
+spec:
+  podSelector:
+    matchLabels: { app: redis }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: api }
+      ports:
+        - port: 6379
