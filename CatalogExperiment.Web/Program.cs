@@ -5,6 +5,7 @@ using CatalogExperiment.Persistence.Data;
 using CatalogExperiment.Persistence.Repositories;
 using CatalogExperiment.Services;
 using CatalogExperiment.Web.Data;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
@@ -40,6 +41,11 @@ builder.Services
         options.Lockout.AllowedForNewUsers = true;
     })
     .AddEntityFrameworkStores<AppIdentityDbContext>();
+
+// Share the data protection keys between all replicas (login cookie, anti-forgery tokens).
+builder.Services.AddDataProtection()
+    .SetApplicationName("CatalogExperiment")
+    .PersistKeysToDbContext<AppIdentityDbContext>();
 
 builder.Services.ConfigureApplicationCookie(options =>
 {
