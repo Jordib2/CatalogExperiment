@@ -1,4 +1,6 @@
-﻿<!DOCTYPE html>
+@using Microsoft.AspNetCore.Identity
+@inject SignInManager<IdentityUser> SignInManager
+<!DOCTYPE html>
 <html lang="nl" data-bs-theme="dark">
 <head>
     <meta charset="utf-8" />
@@ -15,9 +17,24 @@
         <nav class="navbar navbar-expand-sm navbar-dark app-navbar fixed-top">
             <div class="container-xxl px-lg-5">
                 <a class="navbar-brand" asp-area="" asp-page="/Index">FilmStream</a>
-                <ul class="navbar-nav flex-row gap-3">
+                <ul class="navbar-nav flex-row gap-3 align-items-center">
                     <li class="nav-item"><a class="nav-link" asp-area="" asp-page="/Index">Home</a></li>
                     <li class="nav-item"><a class="nav-link" asp-area="" asp-page="/Privacy">Privacy</a></li>
+                    @if (SignInManager.IsSignedIn(User))
+                    {
+                        <li class="nav-item"><a class="nav-link" asp-area="" asp-page="/Favorites">Favorieten</a></li>
+                        <li class="nav-item"><a class="nav-link" asp-area="" asp-page="/Account/Manage">@User.Identity?.Name</a></li>
+                        <li class="nav-item">
+                            <form method="post" asp-page="/Account/Logout" class="d-inline">
+                                <button type="submit" class="btn btn-link nav-link">Uitloggen</button>
+                            </form>
+                        </li>
+                    }
+                    else
+                    {
+                        <li class="nav-item"><a class="nav-link" asp-area="" asp-page="/Account/Login">Inloggen</a></li>
+                        <li class="nav-item"><a class="nav-link" asp-area="" asp-page="/Account/Register">Registreren</a></li>
+                    }
                 </ul>
             </div>
         </nav>

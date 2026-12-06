@@ -1,0 +1,72 @@
+@page
+@model CatalogExperiment.Web.Pages.FavoritesModel
+@{
+    ViewData["Title"] = "Mijn favorieten";
+}
+
+<h1 class="h3 mb-4">Mijn favorieten</h1>
+
+<form method="get" class="row g-2 mb-4">
+    <div class="col-sm-8 col-md-6">
+        <input name="q" value="@Model.Q" maxlength="100" class="form-control" placeholder="Zoek een film op titel, bijvoorbeeld Film 00042" />
+    </div>
+    <div class="col-auto">
+        <button type="submit" class="btn btn-primary">Zoeken</button>
+    </div>
+</form>
+
+@if (!string.IsNullOrWhiteSpace(Model.Q))
+{
+    <h2 class="h5 mb-3">Zoekresultaten</h2>
+    @if (Model.SearchResults.Count == 0)
+    {
+        <p class="text-secondary">Geen films gevonden.</p>
+    }
+    else
+    {
+        <ul class="list-group mb-5">
+            @foreach (var film in Model.SearchResults)
+            {
+                <li class="list-group-item d-flex align-items-center gap-3">
+                    <div class="flex-grow-1">
+                        <strong>@film.Title</strong>
+                        <span class="text-secondary"> - @film.Genre, @film.ReleaseYear</span>
+                    </div>
+                    @if (Model.FavoriteIds.Contains(film.Id))
+                    {
+                        <span class="text-secondary">In je lijst</span>
+                    }
+                    else
+                    {
+                        <form method="post" asp-page-handler="Add" asp-route-filmId="@film.Id" asp-route-q="@Model.Q">
+                            <button type="submit" class="btn btn-sm btn-outline-primary">Toevoegen</button>
+                        </form>
+                    }
+                </li>
+            }
+        </ul>
+    }
+}
+
+<h2 class="h5 mb-3">Opgeslagen films (@Model.Favorites.Count)</h2>
+@if (Model.Favorites.Count == 0)
+{
+    <p class="text-secondary">Je hebt nog geen favorieten. Zoek hierboven een film en voeg hem toe.</p>
+}
+else
+{
+    <ul class="list-group">
+        @foreach (var film in Model.Favorites)
+        {
+            <li class="list-group-item d-flex align-items-center gap-3">
+                <div class="flex-grow-1">
+                    <strong>@film.Title</strong>
+                    <span class="text-secondary"> - @film.Genre, @film.ReleaseYear</span>
+                </div>
+                <form method="post" asp-page-handler="Remove" asp-route-filmId="@film.Id" asp-route-q="@Model.Q">
+                    <button type="submit" class="btn btn-sm btn-outline-danger">Verwijderen</button>
+                </form>
+            </li>
+        }
+    </ul>
+}
