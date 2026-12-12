@@ -1,0 +1,160 @@
+name: ZAP scan
+
+# Authenticated OWASP ZAP scan (stage 6 of the pipeline).
+# The stack runs on the runner with a random throw-away database password and a
+# random test user (SeedUser__*), so no secret is stored in the repository.
+# The workflow logs in once with curl and gives ZAP the login cookie, so ZAP also
+# scans the pages and API that need a login (/Favorites, /api/favorites).
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zap-scan:
+    name: zap-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BASE_URL: http://localhost:8080
+      ZAP_EMAIL: zap-test@example.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create throw-away passwords
+        run: |
+          DB_PW=$(openssl rand -hex 16)
+          USER_PW="Zap1-$(openssl rand -hex 12)"
+          echo "::add-mask::$DB_PW"
+          echo "::add-mask::$USER_PW"
+          echo "POSTGRES_PASSWORD=$DB_PW" >> "$GITHUB_ENV"
+          echo "ZAP_PASSWORD=$USER_PW" >> "$GITHUB_ENV"
+
+      - name: Start the stack with a test user
+        run: |
+          cat > docker-compose.zap.yml <<'YAML'
+          services:
+            api:
+              environment:
+                SeedUser__Email: "${ZAP_EMAIL}"
+                SeedUser__Password: "${ZAP_PASSWORD}"
+          YAML
+          docker compose -f docker-compose.yml -f docker-compose.zap.yml up -d --build
+
+      - name: Wait for the health endpoint
+        run: |
+          for i in $(seq 1 40); do
+            status=$(curl -s -o /dev/null -w "%{http_code}" "$BASE_URL/health" || true)
+            if [ "$status" = "200" ]; then echo "Health check OK"; exit 0; fi
+            sleep 5
+          done
+          docker compose logs api
+          echo "The API never became healthy"
+          exit 1
+
+      - name: Log in and keep the login cookie
+        run: |
+          JAR=$(mktemp)
+          TOKEN=$(curl -s -c "$JAR" -b "$JAR" "$BASE_URL/Account/Login" \
+            | grep -oP 'name="__RequestVerificationToken"[^>]*value="\K[^"]+' | head -n1)
+          if [ -z "$TOKEN" ]; then echo "No anti-forgery token found on the login page"; exit 1; fi
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" -c "$JAR" -b "$JAR" \
+            --data-urlencode "Input.Email=$ZAP_EMAIL" \
+            --data-urlencode "Input.Password=$ZAP_PASSWORD" \
+            --data-urlencode "__RequestVerificationToken=$TOKEN" \
+            "$BASE_URL/Account/Login")
+          echo "Login answered HTTP $CODE (302 expected)"
+          [ "$CODE" = "302" ] || exit 1
+          COOKIE=$(awk -F'\t' '$6 == ".AspNetCore.Identity.Application" {print $6"="$7}' "$JAR")
+          if [ -z "$COOKIE" ]; then echo "No login cookie received"; exit 1; fi
+          echo "::add-mask::$COOKIE"
+          echo "AUTH_COOKIE=$COOKIE" >> "$GITHUB_ENV"
+
+      - name: Check that the cookie really gives access
+        run: |
+          # Without this check a scan of the login redirect would be a green but empty scan.
+          ANON=$(curl -s -o /dev/null -w "%{http_code}" "$BASE_URL/api/favorites")
+          AUTH=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: $AUTH_COOKIE" "$BASE_URL/api/favorites")
+          echo "/api/favorites without cookie: $ANON (401 expected), with cookie: $AUTH (200 expected)"
+          [ "$ANON" = "401" ] && [ "$AUTH" = "200" ]
+
+      - name: Write the ZAP plan
+        run: |
+          mkdir -p zap && chmod 777 zap
+          cat > zap/plan.yaml <<'YAML'
+          env:
+            contexts:
+              - name: catalog
+                urls: ["http://localhost:8080"]
+                includePaths: ["http://localhost:8080.*"]
+                excludePaths: ["http://localhost:8080/Account/Logout.*"]
+            parameters:
+              failOnError: true
+              progressToStdout: true
+          jobs:
+            - type: replacer
+              parameters:
+                deleteAllRules: true
+              rules:
+                - description: login cookie
+                  matchType: REQ_HEADER
+                  matchString: Cookie
+                  matchRegex: false
+                  replacementString: "${AUTH_COOKIE}"
+            - type: spider
+              parameters:
+                context: catalog
+                maxDuration: 3
+            - type: passiveScan-wait
+              parameters:
+                maxDuration: 5
+            - type: report
+              parameters:
+                template: traditional-json
+                reportDir: /zap/wd
+                reportFile: zap-report
+            - type: report
+              parameters:
+                template: traditional-html
+                reportDir: /zap/wd
+                reportFile: zap-report
+          YAML
+
+      - name: Run ZAP (spider and passive scan, logged in)
+        run: |
+          docker run --rm --network host -v "$PWD/zap:/zap/wd:rw" -e AUTH_COOKIE \
+            ghcr.io/zaproxy/zaproxy:stable zap.sh -port 8090 -cmd -autorun /zap/wd/plan.yaml
+
+      - name: Summarise and apply the gate
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          report = json.load(open("zap/zap-report.json"))
+          alerts = [a for s in report["site"] for a in s["alerts"]]
+          names = {"3": "High", "2": "Medium", "1": "Low", "0": "Informational"}
+          urls = {i["uri"] for s in report["site"] for a in s["alerts"] for i in a["instances"]}
+          lines = ["## ZAP scan (logged in)", "", "| Risk | Alert | Instances |", "|---|---|---|"]
+          for a in sorted(alerts, key=lambda a: -int(a["riskcode"])):
+              lines.append(f"| {names[a['riskcode']]} | {a['name']} | {a['count']} |")
+          lines += ["", f"Alerts: {len(alerts)}. Gate: the job fails on High alerts."]
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+          sys.exit(1 if any(a["riskcode"] == "3" for a in alerts) else 0)
+          PY
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zap-report
+          path: zap/zap-report.*
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f docker-compose.yml -f docker-compose.zap.yml down -v
