@@ -129,7 +129,7 @@ jobs:
       - name: Run ZAP (spider and passive scan, logged in)
         run: |
           docker run --rm --network host -v "$PWD/zap:/zap/wd:rw" -e AUTH_COOKIE \
-            ghcr.io/zaproxy/zaproxy:stable zap.sh -cmd -autorun /zap/wd/plan.yaml
+            ghcr.io/zaproxy/zaproxy:stable zap.sh -port 8090 -cmd -autorun /zap/wd/plan.yaml
 
       - name: Summarise and apply the gate
         run: |
