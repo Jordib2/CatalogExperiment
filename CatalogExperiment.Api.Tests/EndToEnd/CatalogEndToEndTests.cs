@@ -12,6 +12,11 @@ using Testcontainers.Redis;
 
 namespace CatalogExperiment.Api.Tests.EndToEnd;
 
+[CollectionDefinition("WebApp")]
+public sealed class WebAppCollection : ICollectionFixture<WebAppFixture>
+{
+}
+
 public sealed class WebAppFixture : IAsyncLifetime
 {
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17").Build();
@@ -20,12 +25,20 @@ public sealed class WebAppFixture : IAsyncLifetime
 
     public HttpClient Client { get; private set; } = null!;
 
+    public WebApplicationFactory<Program> Factory => _factory!;
+
+    // Test user that the application creates at startup (SeedUser settings).
+    public const string SeedEmail = "seed-user@example.com";
+    public const string SeedPassword = "Seed-Password-123";
+
     public async Task InitializeAsync()
     {
         await Task.WhenAll(_postgres.StartAsync(), _redis.StartAsync());
 
         // Program.cs reads configuration at startup, so use environment variables.
         Environment.SetEnvironmentVariable("ConnectionStrings__CatalogDb", _postgres.GetConnectionString());
+        Environment.SetEnvironmentVariable("SeedUser__Email", SeedEmail);
+        Environment.SetEnvironmentVariable("SeedUser__Password", SeedPassword);
         Environment.SetEnvironmentVariable("Caching__Enabled", "true");
         Environment.SetEnvironmentVariable("Caching__RedisConnectionString", _redis.GetConnectionString());
 
@@ -48,7 +61,8 @@ public sealed class WebAppFixture : IAsyncLifetime
     }
 }
 
-public sealed class CatalogEndToEndTests(WebAppFixture app) : IClassFixture<WebAppFixture>
+[Collection("WebApp")]
+public sealed class CatalogEndToEndTests(WebAppFixture app)
 {
     [Fact]
     public async Task HomePage_ShowsHeroAndShelves()
@@ -76,5 +90,24 @@ public sealed class CatalogEndToEndTests(WebAppFixture app) : IClassFixture<WebA
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("Healthy", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Responses_HaveSecurityHeaders()
+    {
+        var response = await app.Client.GetAsync("/");
+
+        // The test client may put a custom header in the response or in the content headers.
+        string? Header(string name) => response.Headers.Concat(response.Content.Headers)
+            .Where(h => string.Equals(h.Key, name, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(h => h.Value)
+            .SingleOrDefault();
+
+        var seen = string.Join(", ", response.Headers.Concat(response.Content.Headers).Select(h => h.Key));
+
+        Assert.True(Header("X-Content-Type-Options") is not null, $"Headers seen: {seen}");
+        Assert.Equal("nosniff", Header("X-Content-Type-Options"));
+        Assert.Equal("DENY", Header("X-Frame-Options"));
+        Assert.Contains("frame-ancestors 'none'", Header("Content-Security-Policy"));
     }
 }
